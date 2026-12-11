@@ -4,3 +4,5 @@ sentence-transformers
 pypdf
 requests
 pytest
+groq
+python-dotenv
