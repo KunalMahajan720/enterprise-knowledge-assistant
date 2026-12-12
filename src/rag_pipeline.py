@@ -1,5 +1,6 @@
 
 from dataclasses import dataclass
+import math
 from typing import Any
 
 from src.llm.base import BaseLLMProvider, LLMProviderError
@@ -56,38 +57,57 @@ class RAGPipeline:
         semantic_search: SemanticSearch,
         llm_provider: BaseLLMProvider,
         top_k: int = 5,
+        max_distance: float = 0.75,
     ) -> None:
 
         if top_k < 1:
             raise ValueError("top_k must be at least 1.")
 
+        if (
+            not isinstance(max_distance, (int, float))
+            or not math.isfinite(max_distance)
+            or max_distance < 0
+        ):
+            raise ValueError(
+                "max_distance must be a finite, non-negative number."
+            )
+
         self.semantic_search = semantic_search
         self.llm_provider = llm_provider
         self.top_k = top_k
+        self.max_distance = float(max_distance)
 
     def retrieve_context(
         self,
         question: str,
     ) -> list[dict[str, Any]]:
         """
-        Retrieve relevant document chunks using semantic search.
+        Retrieve chunks and remove results above the distance threshold.
+
+        Lower cosine distance indicates a closer semantic match.
+        Only results with distance <= max_distance are retained.
         """
 
         if not question or not question.strip():
             raise ValueError("Question cannot be empty.")
 
-        return self.semantic_search.search(
+        results = self.semantic_search.search(
             query=question,
             top_k=self.top_k,
         )
+
+        return [
+            result
+            for result in results
+            if result.get("distance", float("inf"))
+            <= self.max_distance
+        ]
 
     def build_context(
         self,
         results: list[dict[str, Any]],
     ) -> str:
-        """
-        Combine retrieved document chunks into one context string.
-        """
+        """Combine retrieved document chunks into one context string."""
 
         context_parts: list[str] = []
 
@@ -114,9 +134,7 @@ class RAGPipeline:
         question: str,
         context: str,
     ) -> str:
-        """
-        Construct the user prompt using retrieved context and question.
-        """
+        """Construct the user prompt using retrieved context and question."""
 
         if not question or not question.strip():
             raise ValueError("Question cannot be empty.")
@@ -173,23 +191,24 @@ INSTRUCTIONS:
 
         Steps:
             1. Retrieve relevant document chunks.
-            2. Build context.
-            3. Extract source references.
-            4. Construct the LLM prompt.
-            5. Generate the answer.
-            6. Return the answer with sources.
+            2. Filter chunks using the distance threshold.
+            3. Build context.
+            4. Extract source references.
+            5. Construct the LLM prompt.
+            6. Generate the answer.
+            7. Return the answer with sources.
         """
 
         if not question or not question.strip():
             raise ValueError("Question cannot be empty.")
 
-        # Step 1: Retrieve relevant chunks.
+        # Step 1 and 2: Retrieve and filter relevant chunks.
         results = self.retrieve_context(question)
 
-        # Step 2: Build context.
+        # Step 3: Build context from filtered results.
         context = self.build_context(results)
 
-        # Step 3: Handle missing context.
+        # Step 4: Handle missing context.
         if not context:
             return RAGResponse(
                 answer=NO_CONTEXT_ANSWER,
@@ -197,16 +216,16 @@ INSTRUCTIONS:
                 retrieved_chunks=0,
             )
 
-        # Step 4: Extract document sources.
+        # Step 5: Extract document sources.
         sources = self._extract_sources(results)
 
-        # Step 5: Construct the prompt.
+        # Step 6: Construct the prompt.
         prompt = self.build_prompt(
             question=question,
             context=context,
         )
 
-        # Step 6: Generate the answer using the LLM.
+        # Step 7: Generate the answer using the LLM.
         answer = self.llm_provider.generate(
             prompt=prompt,
             system_prompt=SYSTEM_PROMPT,
@@ -217,7 +236,7 @@ INSTRUCTIONS:
                 "The LLM provider returned an empty or invalid answer."
             )
 
-        # Step 7: Return structured response.
+        # Step 8: Return structured response.
         return RAGResponse(
             answer=answer.strip(),
             sources=sources,

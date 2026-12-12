@@ -222,3 +222,97 @@ def test_empty_llm_response_raises_error(
         rag_pipeline.answer_question(
             "What is the leave policy?"
         )
+
+def test_default_max_distance(rag_pipeline):
+    assert rag_pipeline.max_distance == 0.75
+
+
+@pytest.mark.parametrize(
+    "invalid_distance",
+    [
+        -0.1,
+        float("nan"),
+        float("inf"),
+        "0.75",
+    ],
+)
+def test_invalid_max_distance_raises_error(
+    mock_semantic_search,
+    mock_llm_provider,
+    invalid_distance,
+):
+    with pytest.raises(ValueError):
+        RAGPipeline(
+            semantic_search=mock_semantic_search,
+            llm_provider=mock_llm_provider,
+            max_distance=invalid_distance,
+        )
+
+
+def test_retrieve_context_filters_distant_results(
+    mock_semantic_search,
+    mock_llm_provider,
+    sample_results,
+):
+    mock_semantic_search.search.return_value = sample_results
+
+    pipeline = RAGPipeline(
+        semantic_search=mock_semantic_search,
+        llm_provider=mock_llm_provider,
+        top_k=3,
+        max_distance=0.25,
+    )
+
+    results = pipeline.retrieve_context(
+        "What is the leave policy?"
+    )
+
+    assert len(results) == 1
+    assert results[0]["distance"] == 0.2
+    assert results[0]["metadata"]["source"] == "hr_policy.txt"
+
+
+def test_distance_equal_to_threshold_is_included(
+    mock_semantic_search,
+    mock_llm_provider,
+    sample_results,
+):
+    mock_semantic_search.search.return_value = sample_results
+
+    pipeline = RAGPipeline(
+        semantic_search=mock_semantic_search,
+        llm_provider=mock_llm_provider,
+        max_distance=0.3,
+    )
+
+    results = pipeline.retrieve_context(
+        "What is the leave policy?"
+    )
+
+    assert len(results) == 2
+    assert all(result["distance"] <= 0.3 for result in results)
+
+
+def test_no_chunks_within_threshold_returns_fallback(
+    mock_semantic_search,
+    mock_llm_provider,
+    sample_results,
+):
+    mock_semantic_search.search.return_value = sample_results
+
+    pipeline = RAGPipeline(
+        semantic_search=mock_semantic_search,
+        llm_provider=mock_llm_provider,
+        top_k=3,
+        max_distance=0.1,
+    )
+
+    response = pipeline.answer_question(
+        "What is the leave policy?"
+    )
+
+    assert response.answer == NO_CONTEXT_ANSWER
+    assert response.sources == ()
+    assert response.retrieved_chunks == 0
+
+    mock_llm_provider.generate.assert_not_called()
